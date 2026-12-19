@@ -116,6 +116,8 @@ data class ParameterApi(
     val type: String,
     val annotations: List<AnnotationApi> = emptyList(),
     val hasDefaultValue: Boolean = false,
+    /** Raw default value expression text when extracted from sources (null when bytecode-only). */
+    val defaultValue: String? = null,
     /** True if this parameter is a function type with a receiver (lambda-with-receiver / DSL block). */
     val isLambdaReceiver: Boolean = false
 )

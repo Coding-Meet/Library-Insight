@@ -16,7 +16,8 @@ object SourcesParser {
     data class MethodSourceInfo(
         val doc: String?,
         val sourceCode: String?,
-        val paramCount: Int
+        val paramCount: Int,
+        val defaultValues: Map<String, String> = emptyMap()
     )
 
     data class PropertySourceInfo(
@@ -141,11 +142,12 @@ object SourcesParser {
         while (currentLineIdx < lines.size) {
             val l = lines[currentLineIdx]
             sb.append(l).append("\n")
-            
+
             openParenCount += l.count { it == '(' }
             closedParenCount += l.count { it == ')' }
-            
-            if (l.contains("{") || l.contains("=") || (openParenCount > 0 && openParenCount == closedParenCount)) {
+
+            val parensBalanced = openParenCount > 0 && openParenCount == closedParenCount
+            if (parensBalanced || (openParenCount == 0 && (l.contains("{") || l.contains("=")))) {
                 foundBrace = l.contains("{")
                 break
             }
@@ -168,13 +170,12 @@ object SourcesParser {
             methodName = methodName.substringAfterLast('.')
         }
 
-        // Count parameter count based on commas inside parenthesized part
-        val closingParenIdx = declaration.indexOf(')', parenIdx)
+        // Find matching closing paren and extract parameters with balanced nesting
+        val closingParenIdx = findMatchingCloseParen(declaration, parenIdx)
         val paramsPart = if (closingParenIdx != -1) declaration.substring(parenIdx + 1, closingParenIdx).trim() else ""
-        val paramCount = when {
-            paramsPart.isEmpty() -> 0
-            else -> paramsPart.split(',').size
-        }
+        val paramItems = splitTopLevelParams(paramsPart)
+        val paramCount = paramItems.size
+        val defaultValues = extractDefaultValues(paramItems)
 
         // Try to extract body using bracket matching if '{' was found
         var sourceCode: String? = null
@@ -208,7 +209,159 @@ object SourcesParser {
             sourceCode = declaration
         }
 
-        return methodName to MethodSourceInfo(doc = doc, sourceCode = sourceCode, paramCount = paramCount)
+        return methodName to MethodSourceInfo(doc = doc, sourceCode = sourceCode, paramCount = paramCount, defaultValues = defaultValues)
+    }
+
+    private fun findMatchingCloseParen(text: String, openIdx: Int): Int {
+        var depth = 0
+        var inString = false
+        var escape = false
+        for (i in openIdx until text.length) {
+            val ch = text[i]
+            if (inString) {
+                if (escape) {
+                    escape = false
+                } else if (ch == '\\') {
+                    escape = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '(' -> depth++
+                ')' -> {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+        }
+        return -1
+    }
+
+    private fun splitTopLevelParams(paramsPart: String): List<String> {
+        if (paramsPart.isBlank()) return emptyList()
+        val result = mutableListOf<String>()
+        val current = StringBuilder()
+        var paren = 0
+        var angle = 0
+        var brace = 0
+        var bracket = 0
+        var inString = false
+        var escape = false
+        var i = 0
+        while (i < paramsPart.length) {
+            val ch = paramsPart[i]
+            // Skip single-line comments inside parameter list
+            if (!inString && ch == '/' && i + 1 < paramsPart.length && paramsPart[i + 1] == '/') {
+                while (i < paramsPart.length && paramsPart[i] != '\n') i++
+                continue
+            }
+            if (inString) {
+                current.append(ch)
+                if (escape) {
+                    escape = false
+                } else if (ch == '\\') {
+                    escape = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                i++
+                continue
+            }
+            when (ch) {
+                '"' -> {
+                    inString = true
+                    current.append(ch)
+                }
+                '(' -> { paren++; current.append(ch) }
+                ')' -> { if (paren > 0) paren--; current.append(ch) }
+                '<' -> { angle++; current.append(ch) }
+                '>' -> { if (angle > 0) angle--; current.append(ch) }
+                '{' -> { brace++; current.append(ch) }
+                '}' -> { if (brace > 0) brace--; current.append(ch) }
+                '[' -> { bracket++; current.append(ch) }
+                ']' -> { if (bracket > 0) bracket--; current.append(ch) }
+                ',' -> {
+                    if (paren == 0 && angle == 0 && brace == 0 && bracket == 0) {
+                        val item = current.toString().trim()
+                        if (item.isNotEmpty()) result.add(item)
+                        current.setLength(0)
+                    } else {
+                        current.append(ch)
+                    }
+                }
+                else -> current.append(ch)
+            }
+            i++
+        }
+        val last = current.toString().trim()
+        if (last.isNotEmpty()) result.add(last)
+        return result
+    }
+
+    private fun extractDefaultValues(paramItems: List<String>): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        for (raw in paramItems) {
+            val cleaned = raw
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("//") }
+                .joinToString(" ")
+            val eqIdx = findTopLevelEquals(cleaned) ?: continue
+            val left = cleaned.substring(0, eqIdx).trim()
+            val right = cleaned.substring(eqIdx + 1).trim().replace(Regex("\\s+"), " ")
+            if (right.isEmpty()) continue
+            val name = left.substringBefore(':').trim().split(Regex("\\s+")).lastOrNull() ?: continue
+            if (name.isNotEmpty() && name.all { it.isLetterOrDigit() || it == '_' }) {
+                map[name] = right
+            }
+        }
+        return map
+    }
+
+    private fun findTopLevelEquals(text: String): Int? {
+        var paren = 0
+        var angle = 0
+        var brace = 0
+        var bracket = 0
+        var inString = false
+        var escape = false
+        for (i in text.indices) {
+            val ch = text[i]
+            if (inString) {
+                if (escape) {
+                    escape = false
+                } else if (ch == '\\') {
+                    escape = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '(' -> paren++
+                ')' -> if (paren > 0) paren--
+                '<' -> angle++
+                '>' -> if (angle > 0) angle--
+                '{' -> brace++
+                '}' -> if (brace > 0) brace--
+                '[' -> bracket++
+                ']' -> if (bracket > 0) bracket--
+                '=' -> {
+                    if (paren == 0 && angle == 0 && brace == 0 && bracket == 0) {
+                        val next = text.getOrNull(i + 1)
+                        val prev = text.getOrNull(i - 1)
+                        if (next != '=' && prev != '=' && prev != '!' && prev != '<' && prev != '>') {
+                            return i
+                        }
+                    }
+                }
+            }
+        }
+        return null
     }
 
     private fun parsePropertyDeclaration(line: String): String? {

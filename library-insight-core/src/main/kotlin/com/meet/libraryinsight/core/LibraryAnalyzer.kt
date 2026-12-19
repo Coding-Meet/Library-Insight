@@ -121,7 +121,19 @@ object LibraryAnalyzer {
                         val overloads = parsed.methods[method.name] ?: emptyList()
                         val match = overloads.firstOrNull { it.paramCount == method.parameters.size } ?: overloads.firstOrNull()
                         if (match != null) {
-                            method.copy(doc = match.doc, sourceCode = match.sourceCode)
+                            val updatedParams = if (match.defaultValues.isNotEmpty()) {
+                                method.parameters.map { p ->
+                                    val defVal = match.defaultValues[p.name]
+                                    if (defVal != null && p.defaultValue == null) {
+                                        p.copy(hasDefaultValue = true, defaultValue = defVal)
+                                    } else {
+                                        p
+                                    }
+                                }
+                            } else {
+                                method.parameters
+                            }
+                            method.copy(doc = match.doc, sourceCode = match.sourceCode, parameters = updatedParams)
                         } else {
                             method
                         }

@@ -57,14 +57,16 @@ object KlibParser {
         // 3. If sources JAR is available, parse all classes and methods
         val classApis = mutableListOf<ClassApi>()
         if (sourcesFile != null && sourcesFile.exists()) {
+            val tempDir = File(System.getProperty("java.io.tmpdir"), "library-insight-klib-${System.nanoTime()}").apply { mkdirs() }
             try {
                 ZipFile(sourcesFile).use { zip ->
                     val entries = zip.entries()
                     while (entries.hasMoreElements()) {
                         val entry = entries.nextElement()
                         if (!entry.isDirectory && entry.name.endsWith(".kt")) {
-                            // Extract file to temporary file and parse
-                            val tempFile = File.createTempFile("klib_src_", ".kt")
+                            // Preserve original file name so top-level *Kt facade names match source files
+                            val fileName = entry.name.substringAfterLast('/')
+                            val tempFile = File(tempDir, fileName)
                             try {
                                 zip.getInputStream(entry).use { input ->
                                     tempFile.writeBytes(input.readBytes())
@@ -86,6 +88,8 @@ object KlibParser {
                 }
             } catch (e: Exception) {
                 // Source parsing fallback
+            } finally {
+                tempDir.deleteRecursively()
             }
         }
 

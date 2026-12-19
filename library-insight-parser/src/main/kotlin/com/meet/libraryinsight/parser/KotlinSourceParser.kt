@@ -70,6 +70,7 @@ object KotlinSourceParser {
 
         fun collectDeclarations(decl: KtDeclaration, parentClass: KtClassOrObject?) {
             when (decl) {
+                is KtEnumEntry -> return
                 is KtClassOrObject -> {
                     classes.add(mapClass(decl, packageName, ::getLocation, imports))
                     decl.declarations.forEach { collectDeclarations(it, decl) }
@@ -273,10 +274,13 @@ object KotlinSourceParser {
         val visibility = getVisibility(func)
         val returnType = func.typeReference?.text ?: "Unit"
         val params = func.valueParameters.map { p ->
+            val defaultExpr = p.defaultValue?.text?.trim()?.replace(Regex("\\s+"), " ")
             ParameterApi(
                 name = p.name ?: "",
                 type = p.typeReference?.text ?: "Any",
-                annotations = mapAnnotations(p)
+                annotations = mapAnnotations(p),
+                hasDefaultValue = p.hasDefaultValue(),
+                defaultValue = defaultExpr
             )
         }
 
